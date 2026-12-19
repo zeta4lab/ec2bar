@@ -382,7 +382,7 @@ public enum CLIParser {
             }
             let remoteCommand = tail.isEmpty ? inlineCommand : tail
             guard !remoteCommand.isEmpty else {
-                throw usageError("Missing remote command for 'exec'", hint: "Pass the command after '--', e.g. ec2bar exec z4aws -- uname -a")
+                throw usageError("Missing remote command for 'exec'", hint: "Pass the command after '--', e.g. ec2bar exec dev-box -- uname -a")
             }
             return ParsedInvocation(
                 options: options,

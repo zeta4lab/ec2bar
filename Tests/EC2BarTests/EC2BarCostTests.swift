@@ -113,7 +113,7 @@ final class EC2BarCostTests: XCTestCase {
 
         let report = try CostExplorerService.parseCostAndUsageJSON(
             Data(json.utf8),
-            profile: "z4aws",
+            profile: "dev-box",
             period: .mtd,
             groupBy: .service,
             startDate: "2026-12-01",
@@ -132,11 +132,11 @@ final class EC2BarCostTests: XCTestCase {
         let configURL = tempDir.appendingPathComponent("config.json")
 
         let target = EC2Target(
-            name: "z4aws",
+            name: "dev-box",
             instanceID: "i-z4",
-            awsProfile: "z4aws",
+            awsProfile: "dev-box",
             sshHostMode: .manual,
-            sshHost: "z4aws"
+            sshHost: "dev-box"
         )
         try ConfigStore(fileURL: configURL).save(AppSettings(targets: [target]))
 
@@ -144,7 +144,7 @@ final class EC2BarCostTests: XCTestCase {
         let now = launch.addingTimeInterval(7200) // 2 hours
         let snap = InstanceSnapshot(
             instanceID: "i-z4",
-            name: "z4aws",
+            name: "dev-box",
             state: .running,
             instanceType: "t4g.medium",
             availabilityZone: "ap-northeast-2a",
@@ -154,7 +154,7 @@ final class EC2BarCostTests: XCTestCase {
         let mockEC2 = StubCostEC2Service(snapshots: ["i-z4": snap])
         let mockPricing = StubPricingProvider(rate: 0.04)
         let mockCE = StubCostExplorer(report: CostReport(
-            profile: "z4aws",
+            profile: "dev-box",
             period: .mtd,
             groupBy: .service,
             startDate: "2026-12-01",
@@ -196,7 +196,7 @@ final class EC2BarCostTests: XCTestCase {
         let costCode = await costApp.run(arguments: ["cost", "--period", "mtd", "--json", "--config", configURL.path])
         XCTAssertEqual(costCode, .ok)
         let capturedProfile = await mockCE.lastProfile
-        XCTAssertEqual(capturedProfile, "z4aws", "Single configured profile should be auto-selected for 'ec2bar cost'")
+        XCTAssertEqual(capturedProfile, "dev-box", "Single configured profile should be auto-selected for 'ec2bar cost'")
         let costJSON = try parseJSONObject(costIO.stdout)
         let costData = try XCTUnwrap(costJSON["data"] as? [String: Any])
         XCTAssertEqual(costData["totalUSD"] as? Double ?? 0, 14.50, accuracy: 0.001)

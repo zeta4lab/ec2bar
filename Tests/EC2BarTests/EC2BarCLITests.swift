@@ -18,17 +18,17 @@ final class EC2BarCLITests: XCTestCase {
 
     func testParserGlobalOptionsAnywhereAndEnvOverrides() throws {
         let parsed1 = try CLIParser.parse(
-            arguments: ["up", "z4aws", "--wait", "--timeout", "90", "--json"],
+            arguments: ["up", "dev-box", "--wait", "--timeout", "90", "--json"],
             environment: [:]
         )
         XCTAssertTrue(parsed1.options.json)
         XCTAssertEqual(
             parsed1.command,
-            .start(targetQuery: "z4aws", wait: true, timeout: 90, waitForSSH: true, dryRun: false)
+            .start(targetQuery: "dev-box", wait: true, timeout: 90, waitForSSH: true, dryRun: false)
         )
 
         let parsed2 = try CLIParser.parse(
-            arguments: ["exec", "z4aws", "--ensure-running", "--", "git", "status", "--short"],
+            arguments: ["exec", "dev-box", "--ensure-running", "--", "git", "status", "--short"],
             environment: ["EC2BAR_OUTPUT": "json", "EC2BAR_CONFIG": "/tmp/custom.json"]
         )
         XCTAssertTrue(parsed2.options.json)
@@ -36,7 +36,7 @@ final class EC2BarCLITests: XCTestCase {
         XCTAssertEqual(
             parsed2.command,
             .exec(
-                targetQuery: "z4aws",
+                targetQuery: "dev-box",
                 ensureRunning: true,
                 waitTimeout: 180,
                 execTimeout: 60,
@@ -74,11 +74,11 @@ final class EC2BarCLITests: XCTestCase {
         let (dir, configURL) = makeTempConfigURL()
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let target = EC2Target(name: "z4aws", instanceID: "i-111", sshHostMode: .manual, sshHost: "z4aws")
+        let target = EC2Target(name: "dev-box", instanceID: "i-111", sshHostMode: .manual, sshHost: "dev-box")
         try ConfigStore(fileURL: configURL).save(AppSettings(targets: [target]))
 
         let ec2 = ScriptedEC2Service(sequences: [
-            "i-111": [InstanceSnapshot(instanceID: "i-111", name: "z4aws", state: .running)],
+            "i-111": [InstanceSnapshot(instanceID: "i-111", name: "dev-box", state: .running)],
         ])
         let io = BufferCLIIO()
         let app = CLIApp(
@@ -92,7 +92,7 @@ final class EC2BarCLITests: XCTestCase {
         )
 
         // Missing --yes -> exit code 2
-        let noYesCode = await app.run(arguments: ["stop", "z4aws", "--json", "--config", configURL.path])
+        let noYesCode = await app.run(arguments: ["stop", "dev-box", "--json", "--config", configURL.path])
         XCTAssertEqual(noYesCode, .usageError)
         let errJSON = try parseJSONObject(io.stdout)
         XCTAssertEqual(errJSON["ok"] as? Bool, false)
@@ -112,7 +112,7 @@ final class EC2BarCLITests: XCTestCase {
             pollInterval: 0.01,
             sleep: { _ in }
         )
-        let dryCode = await dryApp.run(arguments: ["stop", "z4aws", "--dry-run", "--json", "--config", configURL.path])
+        let dryCode = await dryApp.run(arguments: ["stop", "dev-box", "--dry-run", "--json", "--config", configURL.path])
         XCTAssertEqual(dryCode, .ok)
         let dryJSON = try parseJSONObject(dryIO.stdout)
         XCTAssertEqual(dryJSON["ok"] as? Bool, true)
@@ -124,15 +124,15 @@ final class EC2BarCLITests: XCTestCase {
         let (dir, configURL) = makeTempConfigURL()
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let target = EC2Target(name: "z4aws", instanceID: "i-111", sshHostMode: .manual, sshHost: "z4aws")
+        let target = EC2Target(name: "dev-box", instanceID: "i-111", sshHostMode: .manual, sshHost: "dev-box")
         try ConfigStore(fileURL: configURL).save(AppSettings(targets: [target]))
 
         let ec2 = ScriptedEC2Service(sequences: [
             "i-111": [
-                InstanceSnapshot(instanceID: "i-111", name: "z4aws", state: .stopped),
-                InstanceSnapshot(instanceID: "i-111", name: "z4aws", state: .pending),
-                InstanceSnapshot(instanceID: "i-111", name: "z4aws", state: .running),
-                InstanceSnapshot(instanceID: "i-111", name: "z4aws", state: .running),
+                InstanceSnapshot(instanceID: "i-111", name: "dev-box", state: .stopped),
+                InstanceSnapshot(instanceID: "i-111", name: "dev-box", state: .pending),
+                InstanceSnapshot(instanceID: "i-111", name: "dev-box", state: .running),
+                InstanceSnapshot(instanceID: "i-111", name: "dev-box", state: .running),
             ],
         ])
         let reach = ScriptedReachability(results: [false, true])
@@ -147,7 +147,7 @@ final class EC2BarCLITests: XCTestCase {
             sleep: { _ in }
         )
 
-        let code = await app.run(arguments: ["start", "z4aws", "--wait", "--json", "--config", configURL.path])
+        let code = await app.run(arguments: ["start", "dev-box", "--wait", "--json", "--config", configURL.path])
         XCTAssertEqual(code, .ok)
         let startCalls = await ec2.startCalls
         XCTAssertEqual(startCalls, 1)
@@ -158,7 +158,7 @@ final class EC2BarCLITests: XCTestCase {
         XCTAssertEqual(data["state"] as? String, "running")
         XCTAssertEqual(data["reachable"] as? Bool, true)
         XCTAssertEqual(data["alreadyInDesiredState"] as? Bool, false)
-        XCTAssertEqual(data["sshCommand"] as? String, "ssh z4aws")
+        XCTAssertEqual(data["sshCommand"] as? String, "ssh dev-box")
 
         // Second start while already running should not call startInstance again.
         let io2 = BufferCLIIO()
@@ -171,7 +171,7 @@ final class EC2BarCLITests: XCTestCase {
             pollInterval: 0.01,
             sleep: { _ in }
         )
-        let code2 = await app2.run(arguments: ["up", "z4aws", "--wait", "--json", "--config", configURL.path])
+        let code2 = await app2.run(arguments: ["up", "dev-box", "--wait", "--json", "--config", configURL.path])
         XCTAssertEqual(code2, .ok)
         let startCalls2 = await ec2.startCalls
         XCTAssertEqual(startCalls2, 1)
@@ -184,11 +184,11 @@ final class EC2BarCLITests: XCTestCase {
         let (dir, configURL) = makeTempConfigURL()
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let target = EC2Target(name: "z4aws", instanceID: "i-111", sshHostMode: .manual, sshHost: "z4aws")
+        let target = EC2Target(name: "dev-box", instanceID: "i-111", sshHostMode: .manual, sshHost: "dev-box")
         try ConfigStore(fileURL: configURL).save(AppSettings(targets: [target]))
 
         let ec2 = ScriptedEC2Service(sequences: [
-            "i-111": [InstanceSnapshot(instanceID: "i-111", name: "z4aws", state: .running)],
+            "i-111": [InstanceSnapshot(instanceID: "i-111", name: "dev-box", state: .running)],
         ])
         let clock = SteppingClock(step: 2)
         let io = BufferCLIIO()
@@ -203,7 +203,7 @@ final class EC2BarCLITests: XCTestCase {
             now: { clock.tick() }
         )
 
-        let code = await app.run(arguments: ["wait", "z4aws", "--for", "ready", "--timeout", "3", "--json", "--config", configURL.path])
+        let code = await app.run(arguments: ["wait", "dev-box", "--for", "ready", "--timeout", "3", "--json", "--config", configURL.path])
         XCTAssertEqual(code, .timeout)
         let json = try parseJSONObject(io.stdout)
         XCTAssertEqual(json["ok"] as? Bool, false)

@@ -96,13 +96,13 @@ ec2bar doctor --json
 ec2bar status --json
 
 # Idempotently start an instance and wait until SSH port is reachable
-ec2bar start z4aws --wait --timeout 180 --json
+ec2bar start dev-box --wait --timeout 180 --json
 
 # Boot if stopped, wait for SSH, and execute a remote command in one shot
-ec2bar exec z4aws --ensure-running --json -- uname -a
+ec2bar exec dev-box --ensure-running --json -- uname -a
 
 # Print resolved SSH command & structured host/port/args
-ec2bar ssh-cmd z4aws --json
+ec2bar ssh-cmd dev-box --json
 
 # Free real-time EC2 uptime, hourly rate, session & monthly cost estimates ($0 API cost)
 ec2bar estimate --json
@@ -112,7 +112,7 @@ ec2bar cost --period mtd --json
 ec2bar cost --period 7d --refresh --json
 
 # Stop an instance safely (--yes is required to prevent accidental shutdowns)
-ec2bar stop z4aws --yes --wait --json
+ec2bar stop dev-box --yes --wait --json
 
 # Manage targets from CLI (automatically picked up by the running menu bar app)
 ec2bar config import --profile dev --all --json
@@ -130,13 +130,13 @@ Pass `--json` (or set `EC2BAR_OUTPUT=json`) on any command to receive a versione
   "ok": true,
   "command": "start",
   "data": {
-    "target": "z4aws",
-    "instanceID": "i-0fa5ea16212e7a179",
+    "target": "dev-box",
+    "instanceID": "i-0123456789abcdef0",
     "state": "running",
     "reachable": true,
     "alreadyInDesiredState": false,
-    "sshHost": "z4aws",
-    "sshCommand": "ssh z4aws",
+    "sshHost": "dev-box",
+    "sshCommand": "ssh dev-box",
     "elapsedSeconds": 24.3
   }
 }
