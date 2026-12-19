@@ -115,6 +115,46 @@ public struct CLIApp: Sendable {
             }
             return .ok
 
+        case .about:
+            let settings = (try? store.load()) ?? AppSettings()
+            let preferredCLI = options.awsCLIPath ?? settings.awsCLIPath
+            let resolvedCLI = cliResolver(preferredCLI)
+            let appSupportDir = store.fileURL.deletingLastPathComponent()
+            let out = AboutOutput(
+                name: AppMetadata.name,
+                version: AppMetadata.version,
+                schemaVersion: CLIVersion.schemaVersion,
+                summary: AppMetadata.summary,
+                author: AppMetadata.author,
+                organization: AppMetadata.organization,
+                website: AppMetadata.websiteURL,
+                repository: AppMetadata.repositoryURL,
+                license: AppMetadata.license,
+                copyright: AppMetadata.copyright,
+                awsCLIPath: resolvedCLI,
+                configPath: store.fileURL.path,
+                pricingCachePath: appSupportDir.appendingPathComponent("pricing-cache.json").path,
+                costCachePath: appSupportDir.appendingPathComponent("cost-cache.json").path
+            )
+            if options.json {
+                emitSuccess(command: "about", data: out)
+            } else {
+                io.writeStdout("""
+                \(out.name) \(out.version)
+                \(out.summary)
+
+                Author       : \(out.author) (\(out.organization))
+                Website      : \(out.website)
+                Repository   : \(out.repository)
+                License      : \(out.license)
+                AWS CLI      : \(out.awsCLIPath ?? "not found")
+                Config       : \(out.configPath)
+                Pricing Cache: \(out.pricingCachePath)
+                Cost Cache   : \(out.costCachePath)
+                """ + "\n")
+            }
+            return .ok
+
         case .describe:
             let manifest = DescribeOutput.current()
             if options.json {
@@ -1348,6 +1388,23 @@ public struct VersionOutput: Encodable, Sendable {
     public let schemaVersion: Int
 }
 
+public struct AboutOutput: Encodable, Sendable {
+    public let name: String
+    public let version: String
+    public let schemaVersion: Int
+    public let summary: String
+    public let author: String
+    public let organization: String
+    public let website: String
+    public let repository: String
+    public let license: String
+    public let copyright: String
+    public let awsCLIPath: String?
+    public let configPath: String
+    public let pricingCachePath: String
+    public let costCachePath: String
+}
+
 public struct DoctorOutput: Encodable, Sendable {
     public let healthy: Bool
     public let version: String
@@ -1515,6 +1572,7 @@ public struct DescribeOutput: Encodable, Sendable {
                 "prerequisiteMissing": CLIExitCode.prerequisiteMissing.rawValue,
             ],
             commands: [
+                DescribeCommandSpec(name: "about", aliases: ["info"], summary: "Show ec2bar version, author, Zeta4Lab links, license, and local paths", usage: "ec2bar about [--json]", mutating: false),
                 DescribeCommandSpec(name: "doctor", aliases: [], summary: "Check aws CLI, config file, and profile health", usage: "ec2bar doctor [--json]", mutating: false),
                 DescribeCommandSpec(name: "list", aliases: ["ls"], summary: "List configured EC2 targets without calling AWS", usage: "ec2bar list [--all] [--json]", mutating: false),
                 DescribeCommandSpec(name: "status", aliases: ["st"], summary: "Check live EC2 state and SSH TCP reachability", usage: "ec2bar status [target] [--all] [--no-reachability] [--json]", mutating: false),
@@ -1611,6 +1669,7 @@ enum HelpText {
               --version            Show version
 
             Commands:
+              about (info)         Show ec2bar version, author, Zeta4Lab links, and paths
               doctor               Verify aws CLI, config, and profiles
               list (ls)            List configured targets (no AWS API call)
               status (st)          Live batched EC2 status and SSH reachability

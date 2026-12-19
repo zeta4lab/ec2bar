@@ -342,6 +342,36 @@ final class EC2BarCLITests: XCTestCase {
         let descData = try XCTUnwrap(descJSON["data"] as? [String: Any])
         let commands = try XCTUnwrap(descData["commands"] as? [[String: Any]])
         XCTAssertTrue(commands.contains { ($0["name"] as? String) == "exec" })
+        XCTAssertTrue(commands.contains { ($0["name"] as? String) == "about" })
+    }
+
+    func testAboutAndInfoCommands() async throws {
+        let (dir, configURL) = makeTempConfigURL()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let io = BufferCLIIO()
+        let app = CLIApp(
+            cliResolver: { _ in "/opt/homebrew/bin/aws" },
+            io: io
+        )
+        let code = await app.run(arguments: ["about", "--json", "--config", configURL.path])
+        XCTAssertEqual(code, .ok)
+        let json = try parseJSONObject(io.stdout)
+        XCTAssertEqual(json["ok"] as? Bool, true)
+        let data = try XCTUnwrap(json["data"] as? [String: Any])
+        XCTAssertEqual(data["name"] as? String, "ec2bar")
+        XCTAssertEqual(data["version"] as? String, AppMetadata.version)
+        XCTAssertEqual(data["author"] as? String, "Kangyou Choi")
+        XCTAssertEqual(data["organization"] as? String, "Zeta4Lab")
+        XCTAssertEqual(data["website"] as? String, "https://zeta4.net")
+        XCTAssertEqual(data["license"] as? String, "Apache-2.0")
+
+        let textIO = BufferCLIIO()
+        let textApp = CLIApp(cliResolver: { _ in "/opt/homebrew/bin/aws" }, io: textIO)
+        let infoCode = await textApp.run(arguments: ["info", "--config", configURL.path])
+        XCTAssertEqual(infoCode, .ok)
+        XCTAssertTrue(textIO.stdout.contains("Kangyou Choi (Zeta4Lab)"))
+        XCTAssertTrue(textIO.stdout.contains("https://zeta4.net"))
     }
 }
 

@@ -23,6 +23,11 @@ struct SettingsView: View {
                 .tabItem {
                     Label("일반", systemImage: "gearshape")
                 }
+
+            AboutView(monitor: monitor)
+                .tabItem {
+                    Label("정보", systemImage: "info.circle")
+                }
         }
         .frame(minWidth: 640, minHeight: 440)
         .onAppear {

@@ -1,7 +1,8 @@
+import EC2BarCore
 import Foundation
 
 public enum CLIVersion {
-    public static let current = "0.3.0"
+    public static let current = AppMetadata.version
     public static let schemaVersion = 1
 }
 

@@ -18,5 +18,10 @@ struct EC2BarApp: App {
         }
         .defaultSize(width: 680, height: 480)
         .windowResizability(.contentMinSize)
+
+        Window("ec2bar 정보", id: "about") {
+            AboutView(monitor: monitor)
+        }
+        .windowResizability(.contentSize)
     }
 }

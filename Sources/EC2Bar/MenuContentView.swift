@@ -49,6 +49,10 @@ struct MenuContentView: View {
             }
             .keyboardShortcut(",")
 
+            Button("ec2bar 정보…") {
+                openAboutWindow()
+            }
+
             Toggle("로그인 시 실행", isOn: $launchAtLogin)
                 .onChange(of: launchAtLogin) { _, on in
                     do {
@@ -227,6 +231,11 @@ struct MenuContentView: View {
 
     private func openSettingsWindow() {
         openWindow(id: "settings")
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func openAboutWindow() {
+        openWindow(id: "about")
         NSApp.activate(ignoringOtherApps: true)
     }
 

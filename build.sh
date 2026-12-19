@@ -17,7 +17,7 @@ for arg in "$@"; do
       echo "  CLI_INSTALL_DIR     CLI install dir (default: \$HOME/.local/bin)"
       echo "  SIGN_IDENTITY       codesign identity (default: '-' ad-hoc)"
       echo "  BUNDLE_ID           CFBundleIdentifier (default: net.zeta4.ec2bar)"
-      echo "  APP_VERSION         CFBundleShortVersionString (default: 0.3.0)"
+      echo "  APP_VERSION         CFBundleShortVersionString (default: 0.3.1)"
       exit 0
       ;;
     *)
@@ -30,7 +30,7 @@ done
 CLI_INSTALL_DIR="${CLI_INSTALL_DIR:-$HOME/.local/bin}"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 BUNDLE_ID="${BUNDLE_ID:-net.zeta4.ec2bar}"
-APP_VERSION="${APP_VERSION:-0.3.0}"
+APP_VERSION="${APP_VERSION:-0.3.1}"
 APP_BUILD="${APP_BUILD:-1}"
 
 if [[ "$CLI_ONLY" == "true" ]]; then

@@ -86,6 +86,10 @@ SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" ./build.sh --instal
 ## CLI & AI Agent Usage
 
 ```zsh
+# Show ec2bar version, author, Zeta4Lab links, license, and local paths
+ec2bar about
+ec2bar info --json
+
 # Self-discover commands, flags, and exit codes in JSON
 ec2bar describe --json
 

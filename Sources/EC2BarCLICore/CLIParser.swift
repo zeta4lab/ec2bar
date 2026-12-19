@@ -16,6 +16,7 @@ public struct GlobalOptions: Sendable, Equatable {
 public enum CLICommand: Sendable, Equatable {
     case help(topic: String?)
     case version
+    case about
     case describe
     case doctor
     case list(includeDisabled: Bool)
@@ -56,6 +57,7 @@ public enum CLICommand: Sendable, Equatable {
         switch self {
         case .help: "help"
         case .version: "version"
+        case .about: "about"
         case .describe: "describe"
         case .doctor: "doctor"
         case .list: "list"
@@ -145,6 +147,10 @@ public enum CLIParser {
         }
 
         switch first {
+        case "about", "info":
+            try ensureNoExtra(subArgs, command: "about")
+            return ParsedInvocation(options: options, command: .about)
+
         case "describe":
             try ensureNoExtra(subArgs, command: "describe")
             return ParsedInvocation(options: options, command: .describe)
