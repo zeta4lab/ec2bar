@@ -163,26 +163,38 @@ public struct AppSettings: Sendable, Codable, Equatable {
 
 public struct TargetRuntimeState: Sendable, Equatable {
     public var state: InstanceState
+    public var instanceType: String?
+    public var availabilityZone: String?
+    public var launchTime: Date?
     public var publicIP: String?
     public var privateIP: String?
     public var reachable: Bool
+    public var costEstimate: CostEstimate?
     public var lastChecked: Date?
     public var lastError: String?
     public var busy: Bool
 
     public init(
         state: InstanceState = .unknown,
+        instanceType: String? = nil,
+        availabilityZone: String? = nil,
+        launchTime: Date? = nil,
         publicIP: String? = nil,
         privateIP: String? = nil,
         reachable: Bool = false,
+        costEstimate: CostEstimate? = nil,
         lastChecked: Date? = nil,
         lastError: String? = nil,
         busy: Bool = false
     ) {
         self.state = state
+        self.instanceType = instanceType
+        self.availabilityZone = availabilityZone
+        self.launchTime = launchTime
         self.publicIP = publicIP
         self.privateIP = privateIP
         self.reachable = reachable
+        self.costEstimate = costEstimate
         self.lastChecked = lastChecked
         self.lastError = lastError
         self.busy = busy
@@ -235,6 +247,7 @@ public struct InstanceSnapshot: Sendable, Codable, Equatable {
     public let publicIP: String?
     public let privateIP: String?
     public let availabilityZone: String?
+    public let launchTime: Date?
 
     public init(
         instanceID: String,
@@ -243,7 +256,8 @@ public struct InstanceSnapshot: Sendable, Codable, Equatable {
         instanceType: String? = nil,
         publicIP: String? = nil,
         privateIP: String? = nil,
-        availabilityZone: String? = nil
+        availabilityZone: String? = nil,
+        launchTime: Date? = nil
     ) {
         self.instanceID = instanceID
         self.name = name
@@ -252,6 +266,14 @@ public struct InstanceSnapshot: Sendable, Codable, Equatable {
         self.publicIP = publicIP
         self.privateIP = privateIP
         self.availabilityZone = availabilityZone
+        self.launchTime = launchTime
+    }
+
+    public var derivedRegion: String? {
+        guard let az = availabilityZone, az.count > 1, let last = az.last, last.isLetter else {
+            return nil
+        }
+        return String(az.dropLast())
     }
 }
 

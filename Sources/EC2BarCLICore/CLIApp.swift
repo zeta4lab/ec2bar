@@ -5,6 +5,8 @@ public struct CLIApp: Sendable {
     public let ec2Service: any EC2Service
     public let reachability: any ReachabilityChecking
     public let sshExecutor: any SSHExecuting
+    public let pricing: any PricingProviding
+    public let costExplorer: any CostExploring
     public let cliResolver: @Sendable (String) -> String?
     public let profileDiscoverer: @Sendable () -> [AWSProfileInfo]
     public let io: any CLIIO
@@ -16,6 +18,8 @@ public struct CLIApp: Sendable {
         ec2Service: any EC2Service = AWSClient(),
         reachability: any ReachabilityChecking = TCPReachability(),
         sshExecutor: any SSHExecuting = SystemSSHExecutor(),
+        pricing: any PricingProviding = PricingService(),
+        costExplorer: any CostExploring = CostExplorerService(),
         cliResolver: @escaping @Sendable (String) -> String? = { AWSCLIResolver.resolve(preferredPath: $0) },
         profileDiscoverer: @escaping @Sendable () -> [AWSProfileInfo] = { AWSProfileDiscovery.discover() },
         io: any CLIIO = StandardCLIIO(),
@@ -28,6 +32,8 @@ public struct CLIApp: Sendable {
         self.ec2Service = ec2Service
         self.reachability = reachability
         self.sshExecutor = sshExecutor
+        self.pricing = pricing
+        self.costExplorer = costExplorer
         self.cliResolver = cliResolver
         self.profileDiscoverer = profileDiscoverer
         self.io = io
@@ -184,6 +190,25 @@ public struct CLIApp: Sendable {
                 waitTimeout: waitTimeout,
                 execTimeout: execTimeout,
                 remoteCommand: remoteCommand
+            )
+
+        case .estimate(let targetQuery, let includeDisabled, let allowPricingAPI):
+            return try await runEstimate(
+                store: store,
+                options: options,
+                targetQuery: targetQuery,
+                includeDisabled: includeDisabled,
+                allowPricingAPI: allowPricingAPI
+            )
+
+        case .cost(let profile, let period, let groupBy, let forceRefresh):
+            return try await runCost(
+                store: store,
+                options: options,
+                profile: profile,
+                period: period,
+                groupBy: groupBy,
+                forceRefresh: forceRefresh
             )
 
         case .profiles:
@@ -459,6 +484,13 @@ public struct CLIApp: Sendable {
             }
         }
 
+        let estimateByID = await resolveEstimates(
+            targets: targets,
+            snapshotByTargetID: snapshotByTargetID,
+            cliPath: cliPath,
+            allowPricingAPI: true
+        )
+
         let items: [TargetStatusItem] = targets.map { target in
             let snap = snapshotByTargetID[target.id]
             let err = errorByTargetID[target.id]
@@ -472,7 +504,9 @@ public struct CLIApp: Sendable {
                 name: target.displayName,
                 instanceID: target.instanceID,
                 profile: target.normalizedProfile ?? "default",
-                region: target.normalizedRegion,
+                region: snap?.derivedRegion ?? target.normalizedRegion,
+                instanceType: snap?.instanceType,
+                launchTime: snap?.launchTime.map(formatISO8601),
                 enabled: target.enabled,
                 state: state,
                 reachable: reachable,
@@ -481,6 +515,7 @@ public struct CLIApp: Sendable {
                 privateIP: snap?.privateIP,
                 sshHost: host,
                 sshCommand: host.map { target.sshCommand(resolvedHost: $0) },
+                estimate: estimateByID[target.id],
                 error: err
             )
         }
@@ -493,11 +528,290 @@ public struct CLIApp: Sendable {
                 let sym = statusSymbol(state: item.state, ready: item.ready, hasError: item.error != nil)
                 let sshPart = item.ready ? "ssh:ready" : (item.state == .running ? "ssh:waiting" : "ssh:-")
                 let hostPart = item.sshHost ?? "-"
+                let estPart: String
+                if let est = item.estimate {
+                    if let uptime = est.formattedUptime, let sess = est.formattedSessionCost {
+                        estPart = "\t\(uptime) (\(sess), \(est.formattedHourlyRate))"
+                    } else {
+                        estPart = "\t\(est.formattedHourlyRate)"
+                    }
+                } else {
+                    estPart = ""
+                }
                 let errPart = item.error.map { "\terror:\($0)" } ?? ""
-                io.writeStdout("\(sym) \(item.name)\t\(item.instanceID)\t\(item.state.rawValue)\t\(sshPart)\t\(hostPart)\(errPart)\n")
+                io.writeStdout("\(sym) \(item.name)\t\(item.instanceID)\t\(item.state.rawValue)\t\(sshPart)\t\(hostPart)\(estPart)\(errPart)\n")
             }
         }
         return anyError ? .runtimeError : .ok
+    }
+
+    private func runEstimate(
+        store: ConfigStore,
+        options: GlobalOptions,
+        targetQuery: String?,
+        includeDisabled: Bool,
+        allowPricingAPI: Bool
+    ) async throws -> CLIExitCode {
+        let settings = try loadSettings(store: store)
+        let cliPath = try resolveAWSCLI(settings: settings, options: options)
+
+        let targets: [EC2Target]
+        if let targetQuery {
+            targets = [try TargetResolver.resolve(query: targetQuery, in: settings.targets)]
+        } else {
+            targets = includeDisabled ? settings.targets : settings.targets.filter(\.enabled)
+        }
+
+        guard !targets.isEmpty else {
+            let empty = EstimateOutput(
+                items: [],
+                runningHourlyBurnRateUSD: 0,
+                runningSessionTotalUSD: 0,
+                monthly24x7TotalUSD: 0,
+                monthlyWorkday8hTotalUSD: 0
+            )
+            if options.json {
+                emitSuccess(command: "estimate", data: empty)
+            } else {
+                io.writeStdout("No enabled targets configured.\n")
+            }
+            return .ok
+        }
+
+        struct GroupKey: Hashable, Sendable {
+            let profile: String?
+            let region: String?
+        }
+
+        let grouped = Dictionary(grouping: targets) { GroupKey(profile: $0.normalizedProfile, region: $0.normalizedRegion) }
+        let service = ec2Service
+
+        struct GroupFetch: Sendable {
+            let targets: [EC2Target]
+            let snapshots: [String: InstanceSnapshot]?
+            let error: String?
+        }
+
+        let fetches: [GroupFetch] = await withTaskGroup(of: GroupFetch.self) { group in
+            for (key, groupTargets) in grouped {
+                let ids = Array(Set(groupTargets.map(\.instanceID)))
+                group.addTask {
+                    do {
+                        let snaps = try await service.describeInstances(
+                            instanceIDs: ids,
+                            profile: key.profile,
+                            region: key.region,
+                            cliPath: cliPath
+                        )
+                        return GroupFetch(targets: groupTargets, snapshots: snaps, error: nil)
+                    } catch {
+                        return GroupFetch(targets: groupTargets, snapshots: nil, error: error.localizedDescription)
+                    }
+                }
+            }
+            var out: [GroupFetch] = []
+            for await item in group { out.append(item) }
+            return out
+        }
+
+        var snapshotByTargetID: [UUID: InstanceSnapshot] = [:]
+        var errorByTargetID: [UUID: String] = [:]
+        for fetch in fetches {
+            for target in fetch.targets {
+                if let snaps = fetch.snapshots {
+                    if let snap = snaps[target.instanceID] {
+                        snapshotByTargetID[target.id] = snap
+                    } else {
+                        errorByTargetID[target.id] = "Instance not found in AWS: \(target.instanceID)"
+                    }
+                } else if let err = fetch.error {
+                    errorByTargetID[target.id] = err
+                }
+            }
+        }
+
+        let estimateByID = await resolveEstimates(
+            targets: targets,
+            snapshotByTargetID: snapshotByTargetID,
+            cliPath: cliPath,
+            allowPricingAPI: allowPricingAPI
+        )
+
+        var runningBurn: Double = 0
+        var runningSession: Double = 0
+        var monthly24x7: Double = 0
+        var monthlyWorkday: Double = 0
+
+        let items: [TargetEstimateItem] = targets.map { target in
+            let snap = snapshotByTargetID[target.id]
+            let est = estimateByID[target.id]
+            let state = snap?.state ?? .unknown
+            if let est {
+                if state == .running {
+                    runningBurn += est.hourlyRateUSD
+                    runningSession += est.sessionEstimatedUSD ?? 0
+                }
+                monthly24x7 += est.monthly24x7USD
+                monthlyWorkday += est.monthlyWorkday8hUSD
+            }
+            return TargetEstimateItem(
+                name: target.displayName,
+                instanceID: target.instanceID,
+                profile: target.normalizedProfile ?? "default",
+                region: snap?.derivedRegion ?? target.normalizedRegion,
+                state: state,
+                instanceType: snap?.instanceType,
+                launchTime: snap?.launchTime.map(formatISO8601),
+                estimate: est,
+                error: errorByTargetID[target.id]
+            )
+        }
+
+        let out = EstimateOutput(
+            items: items,
+            runningHourlyBurnRateUSD: round4(runningBurn),
+            runningSessionTotalUSD: round4(runningSession),
+            monthly24x7TotalUSD: round2(monthly24x7),
+            monthlyWorkday8hTotalUSD: round2(monthlyWorkday)
+        )
+
+        let anyError = items.contains { $0.error != nil }
+        if options.json {
+            emitSuccess(command: "estimate", data: out)
+        } else {
+            for item in items {
+                if let est = item.estimate {
+                    let sessionPart = est.formattedUptime.map { "\($0) · \(est.formattedSessionCost ?? "-")" } ?? "-"
+                    io.writeStdout("\(item.name)\t\(item.state.rawValue)\t\(est.instanceType)\t\(est.formattedHourlyRate)\tsession:\(sessionPart)\t24x7:~$\(String(format: "%.2f", est.monthly24x7USD))/mo\t[\(est.rateSource.rawValue)]\n")
+                } else {
+                    io.writeStdout("\(item.name)\t\(item.state.rawValue)\t\(item.instanceType ?? "-")\tno-price\(item.error.map { "\terror:\($0)" } ?? "")\n")
+                }
+            }
+            io.writeStdout(String(
+                format: "Total: running $%.4f/hr (session ~$%.4f) · 24x7 ~$%.2f/mo · 8h/day ~$%.2f/mo\n",
+                out.runningHourlyBurnRateUSD,
+                out.runningSessionTotalUSD,
+                out.monthly24x7TotalUSD,
+                out.monthlyWorkday8hTotalUSD
+            ))
+        }
+        return anyError ? .runtimeError : .ok
+    }
+
+    private func runCost(
+        store: ConfigStore,
+        options: GlobalOptions,
+        profile: String?,
+        period: CostPeriod,
+        groupBy: CostGroupBy,
+        forceRefresh: Bool
+    ) async throws -> CLIExitCode {
+        let settings = try loadSettings(store: store)
+        let cliPath = try resolveAWSCLI(settings: settings, options: options)
+
+        let effectiveProfile: String?
+        if let profile, !profile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            effectiveProfile = profile == "default" ? nil : profile
+        } else {
+            let enabledProfiles = Set(settings.targets.filter(\.enabled).map { $0.normalizedProfile ?? "default" })
+            if enabledProfiles.count == 1, let only = enabledProfiles.first {
+                effectiveProfile = (only == "default") ? nil : only
+            } else {
+                effectiveProfile = nil
+            }
+        }
+
+        let report: CostReport
+        do {
+            report = try await costExplorer.fetchCost(
+                profile: effectiveProfile,
+                period: period,
+                groupBy: groupBy,
+                cliPath: cliPath,
+                forceRefresh: forceRefresh
+            )
+        } catch let error as AWSError {
+            let hint: String?
+            if case .commandFailed(_, let msg) = error,
+               msg.localizedCaseInsensitiveContains("AccessDenied") || msg.localizedCaseInsensitiveContains("not authorized") {
+                hint = "Grant 'ce:GetCostAndUsage' IAM permission on this profile, or use free 'ec2bar estimate --json'."
+            } else {
+                hint = "Ensure Cost Explorer is enabled in AWS Billing, or use free 'ec2bar estimate --json'."
+            }
+            throw CLIAppError(
+                exitCode: .runtimeError,
+                code: "COST_EXPLORER_ERROR",
+                message: error.localizedDescription,
+                retryable: false,
+                hint: hint
+            )
+        }
+
+        if options.json {
+            emitSuccess(command: "cost", data: report)
+        } else {
+            let tag = report.cached ? "cached" : "live"
+            io.writeStdout("AWS Cost (\(report.profile)) · \(report.period.rawValue) [\(report.startDate) ..< \(report.endDate)] (\(tag))\n")
+            io.writeStdout(String(format: "Total: $%.2f %@\n", report.totalUSD, report.currency))
+            for item in report.breakdown {
+                io.writeStdout(String(format: "  - %@: $%.4f\n", item.key, item.amountUSD))
+            }
+        }
+        return .ok
+    }
+
+    private func resolveEstimates(
+        targets: [EC2Target],
+        snapshotByTargetID: [UUID: InstanceSnapshot],
+        cliPath: String,
+        allowPricingAPI: Bool
+    ) async -> [UUID: CostEstimate] {
+        let pricingProvider = pricing
+        let currentNow = now()
+        let pairs: [(UUID, CostEstimate?)] = await withTaskGroup(of: (UUID, CostEstimate?).self) { group in
+            for target in targets {
+                guard let snap = snapshotByTargetID[target.id],
+                      let instanceType = snap.instanceType,
+                      let region = snap.derivedRegion ?? target.normalizedRegion else {
+                    continue
+                }
+                let profile = target.normalizedProfile
+                let targetID = target.id
+                group.addTask {
+                    let quote = await pricingProvider.hourlyPrice(
+                        instanceType: instanceType,
+                        region: region,
+                        profile: profile,
+                        cliPath: cliPath,
+                        allowNetworkLookup: allowPricingAPI
+                    )
+                    return (targetID, quote.map { CostEstimate.make(snapshot: snap, quote: $0, now: currentNow) })
+                }
+            }
+            var out: [(UUID, CostEstimate?)] = []
+            for await pair in group { out.append(pair) }
+            return out
+        }
+
+        var result: [UUID: CostEstimate] = [:]
+        for (id, est) in pairs {
+            if let est { result[id] = est }
+        }
+        return result
+    }
+
+    private func formatISO8601(_ date: Date) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.string(from: date)
+    }
+
+    private func round4(_ value: Double) -> Double {
+        (value * 10000).rounded() / 10000
+    }
+
+    private func round2(_ value: Double) -> Double {
+        (value * 100).rounded() / 100
     }
 
     private func runStart(
@@ -1058,6 +1372,8 @@ public struct TargetStatusItem: Encodable, Sendable, Equatable {
     public let instanceID: String
     public let profile: String
     public let region: String?
+    public let instanceType: String?
+    public let launchTime: String?
     public let enabled: Bool
     public let state: InstanceState
     public let reachable: Bool
@@ -1066,11 +1382,32 @@ public struct TargetStatusItem: Encodable, Sendable, Equatable {
     public let privateIP: String?
     public let sshHost: String?
     public let sshCommand: String?
+    public let estimate: CostEstimate?
     public let error: String?
 }
 
 public struct StatusOutput: Encodable, Sendable {
     public let items: [TargetStatusItem]
+}
+
+public struct TargetEstimateItem: Encodable, Sendable, Equatable {
+    public let name: String
+    public let instanceID: String
+    public let profile: String
+    public let region: String?
+    public let state: InstanceState
+    public let instanceType: String?
+    public let launchTime: String?
+    public let estimate: CostEstimate?
+    public let error: String?
+}
+
+public struct EstimateOutput: Encodable, Sendable {
+    public let items: [TargetEstimateItem]
+    public let runningHourlyBurnRateUSD: Double
+    public let runningSessionTotalUSD: Double
+    public let monthly24x7TotalUSD: Double
+    public let monthlyWorkday8hTotalUSD: Double
 }
 
 public struct ActionOutput: Encodable, Sendable {
@@ -1186,6 +1523,8 @@ public struct DescribeOutput: Encodable, Sendable {
                 DescribeCommandSpec(name: "wait", aliases: [], summary: "Wait until target reaches ready, running, or stopped", usage: "ec2bar wait <target> [--for ready|running|stopped] [--timeout 180] [--json]", mutating: false),
                 DescribeCommandSpec(name: "ssh-cmd", aliases: ["ssh"], summary: "Print resolved SSH command and connection components", usage: "ec2bar ssh-cmd <target> [--json]", mutating: false),
                 DescribeCommandSpec(name: "exec", aliases: ["run"], summary: "Run a remote command via SSH, optionally starting the instance first", usage: "ec2bar exec <target> [--ensure-running] [--wait-timeout 180] [--timeout 60] [--json] -- <cmd...>", mutating: true),
+                DescribeCommandSpec(name: "estimate", aliases: ["est"], summary: "Free real-time EC2 uptime, hourly rate, session and monthly cost estimates", usage: "ec2bar estimate [target] [--all] [--no-pricing-api] [--json]", mutating: false),
+                DescribeCommandSpec(name: "cost", aliases: [], summary: "On-demand AWS Cost Explorer actual billed cost ($0.01/request, cached 6h locally)", usage: "ec2bar cost [--profile <p>] [--period mtd|7d|30d] [--by service|none] [--refresh] [--json]", mutating: false),
                 DescribeCommandSpec(name: "profiles", aliases: [], summary: "List AWS profiles discovered from ~/.aws", usage: "ec2bar profiles [--json]", mutating: false),
                 DescribeCommandSpec(name: "discover", aliases: [], summary: "Query AWS EC2 for instances in a profile/region", usage: "ec2bar discover [--profile <p>] [--region <r>] [--json]", mutating: false),
                 DescribeCommandSpec(name: "config show", aliases: [], summary: "Show current config path and targets", usage: "ec2bar config show [--json]", mutating: false),
@@ -1230,6 +1569,25 @@ enum HelpText {
               --wait-timeout <sec>   Max seconds to wait for instance readiness (default: 180)
               --timeout <sec>        Max seconds for remote command execution (default: 60)
             """
+        case "cost":
+            return """
+            Usage: ec2bar cost [--profile <p>] [--period mtd|7d|30d] [--by service|none] [--refresh] [--json]
+
+            Query actual billed AWS cost via Cost Explorer (ce:GetCostAndUsage).
+            Note: AWS charges $0.01 per Cost Explorer API call; results are cached locally for 6 hours.
+              --profile <p>          AWS profile (auto-selected if all enabled targets share one profile)
+              --period mtd|7d|30d    Billing window in UTC (default: mtd)
+              --by service|none      Group breakdown by AWS service or total only (default: service)
+              --refresh              Bypass 6-hour local cache and force a fresh API request
+            """
+        case "estimate", "est":
+            return """
+            Usage: ec2bar estimate [target] [--all] [--no-pricing-api] [--json]
+
+            Compute free ($0 API cost) real-time EC2 uptime, hourly rate, session and monthly estimates.
+              --all, -a              Include disabled targets
+              --no-pricing-api       Use built-in fallback rate table only (skip AWS Price List API)
+            """
         case "config":
             return """
             Usage: ec2bar config <show|add|remove|import> [options]
@@ -1261,6 +1619,8 @@ enum HelpText {
               wait                 Wait for ready|running|stopped [--for ready]
               ssh-cmd (ssh)        Print resolved SSH command
               exec (run)           Run remote command via SSH [--ensure-running] -- <cmd...>
+              estimate (est)       Free real-time EC2 uptime & cost estimates
+              cost                 On-demand AWS Cost Explorer billed cost (6h cache)
               profiles             List ~/.aws profiles
               discover             Discover live EC2 instances from AWS
               config               Manage targets (show, add, remove, import)

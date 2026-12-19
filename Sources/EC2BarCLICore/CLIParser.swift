@@ -25,6 +25,8 @@ public enum CLICommand: Sendable, Equatable {
     case wait(targetQuery: String, goal: WaitGoal, timeout: TimeInterval)
     case sshCmd(targetQuery: String)
     case exec(targetQuery: String, ensureRunning: Bool, waitTimeout: TimeInterval, execTimeout: TimeInterval, remoteCommand: [String])
+    case estimate(targetQuery: String?, includeDisabled: Bool, allowPricingAPI: Bool)
+    case cost(profile: String?, period: CostPeriod, groupBy: CostGroupBy, forceRefresh: Bool)
     case profiles
     case discover(profile: String?, region: String?)
     case configShow
@@ -63,6 +65,8 @@ public enum CLICommand: Sendable, Equatable {
         case .wait: "wait"
         case .sshCmd: "ssh-cmd"
         case .exec: "exec"
+        case .estimate: "estimate"
+        case .cost: "cost"
         case .profiles: "profiles"
         case .discover: "discover"
         case .configShow: "config.show"
@@ -409,6 +413,73 @@ public enum CLIParser {
                 }
             }
             return ParsedInvocation(options: options, command: .discover(profile: profile, region: region))
+
+        case "estimate", "est":
+            var targetQuery: String?
+            var includeDisabled = false
+            var allowPricingAPI = true
+            for arg in subArgs {
+                switch arg {
+                case "--all", "-a":
+                    includeDisabled = true
+                case "--no-pricing-api":
+                    allowPricingAPI = false
+                default:
+                    if arg.hasPrefix("-") {
+                        throw usageError("Unknown option '\(arg)' for 'estimate'")
+                    }
+                    if targetQuery != nil {
+                        throw usageError("Unexpected extra argument '\(arg)' for 'estimate'")
+                    }
+                    targetQuery = arg
+                }
+            }
+            return ParsedInvocation(
+                options: options,
+                command: .estimate(
+                    targetQuery: targetQuery,
+                    includeDisabled: includeDisabled,
+                    allowPricingAPI: allowPricingAPI
+                )
+            )
+
+        case "cost":
+            var profile: String?
+            var period: CostPeriod = .mtd
+            var groupBy: CostGroupBy = .service
+            var forceRefresh = false
+            var i = 0
+            while i < subArgs.count {
+                let arg = subArgs[i]
+                switch arg {
+                case "--profile":
+                    profile = try requireValue(for: arg, at: i + 1, in: subArgs)
+                    i += 2
+                case "--period":
+                    let raw = try requireValue(for: arg, at: i + 1, in: subArgs)
+                    guard let parsed = CostPeriod(rawValue: raw) else {
+                        throw usageError("Invalid --period '\(raw)'", hint: "Valid values: mtd, 7d, 30d")
+                    }
+                    period = parsed
+                    i += 2
+                case "--by":
+                    let raw = try requireValue(for: arg, at: i + 1, in: subArgs)
+                    guard let parsed = CostGroupBy(rawValue: raw) else {
+                        throw usageError("Invalid --by '\(raw)'", hint: "Valid values: service, none")
+                    }
+                    groupBy = parsed
+                    i += 2
+                case "--refresh":
+                    forceRefresh = true
+                    i += 1
+                default:
+                    throw usageError("Unknown option '\(arg)' for 'cost'")
+                }
+            }
+            return ParsedInvocation(
+                options: options,
+                command: .cost(profile: profile, period: period, groupBy: groupBy, forceRefresh: forceRefresh)
+            )
 
         case "config":
             return try parseConfig(subArgs: subArgs, options: options)

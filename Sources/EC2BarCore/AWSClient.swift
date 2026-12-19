@@ -141,6 +141,7 @@ public struct AWSClient: EC2Service, Sendable {
                 let PublicIpAddress: String?
                 let PrivateIpAddress: String?
                 let Placement: Placement?
+                let LaunchTime: String?
                 let Tags: [Tag]?
             }
             let Reservations: [Reservation]?
@@ -166,12 +167,24 @@ public struct AWSClient: EC2Service, Sendable {
                         instanceType: instance.InstanceType,
                         publicIP: instance.PublicIpAddress,
                         privateIP: instance.PrivateIpAddress,
-                        availabilityZone: instance.Placement?.AvailabilityZone
+                        availabilityZone: instance.Placement?.AvailabilityZone,
+                        launchTime: instance.LaunchTime.flatMap(Self.parseISO8601Date)
                     )
                 )
             }
         }
         return results
+    }
+
+    static func parseISO8601Date(_ raw: String) -> Date? {
+        let withFractional = ISO8601DateFormatter()
+        withFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = withFractional.date(from: raw) {
+            return date
+        }
+        let standard = ISO8601DateFormatter()
+        standard.formatOptions = [.withInternetDateTime]
+        return standard.date(from: raw)
     }
 
     private func run(

@@ -30,6 +30,9 @@ Spinning up an EC2 dev box or GPU server shouldn't require opening the AWS Conso
 - **Multi-instance menu bar control**: Monitor a single instance with a minimal flat menu, or manage multiple instances with per-instance submenus and live running counts (`🟢 2/3`).
 - **AI-agent-native CLI**: Structured `--json` output (or `EC2BAR_OUTPUT=json`), self-describing `ec2bar describe --json`, deterministic exit codes (`0`–`5`), `--dry-run`, and `--yes` safety guard for `stop`.
 - **Two-stage readiness check**: Combines EC2 API state with an optional TCP SSH port probe (`Network.NWConnection`) so you know when the OS, VPN/Tailscale, and `sshd` are actually ready.
+- **Hybrid cost visibility**:
+  - **Free real-time estimates ($0 API cost)**: Shows uptime, hourly On-Demand rate (cached from AWS Price List API with built-in fallback), current session estimated spend, and monthly projections in both the menu bar and CLI (`status`, `estimate`).
+  - **On-demand actual billed cost (Cost Explorer)**: Query real MTD / 7d / 30d AWS spend by service via `ec2bar cost` or the menu bar's manual button — never polled automatically and cached locally for 6 hours to prevent repeated `$0.01` API charges.
 - **One-shot remote execution**: `ec2bar exec <target> --ensure-running -- <cmd...>` boots the instance if stopped, waits for SSH readiness, runs the command with `BatchMode=yes`, and returns `stdout`/`stderr`/`remoteExitCode`.
 - **AWS profile & instance auto-discovery**: Parses `~/.aws/config` and `~/.aws/credentials` automatically and imports EC2 instances via `aws ec2 describe-instances`.
 - **Flexible SSH host resolution**: Connect via manual host / `~/.ssh/config` alias (great for Tailscale MagicDNS), EC2 Public IP (auto-updated on restart), or Private IP.
@@ -100,6 +103,13 @@ ec2bar exec z4aws --ensure-running --json -- uname -a
 
 # Print resolved SSH command & structured host/port/args
 ec2bar ssh-cmd z4aws --json
+
+# Free real-time EC2 uptime, hourly rate, session & monthly cost estimates ($0 API cost)
+ec2bar estimate --json
+
+# On-demand AWS Cost Explorer actual billed cost ($0.01/request, cached locally for 6h)
+ec2bar cost --period mtd --json
+ec2bar cost --period 7d --refresh --json
 
 # Stop an instance safely (--yes is required to prevent accidental shutdowns)
 ec2bar stop z4aws --yes --wait --json

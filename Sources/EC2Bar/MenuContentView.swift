@@ -34,6 +34,10 @@ struct MenuContentView: View {
 
             Divider()
 
+            costExplorerMenuSection
+
+            Divider()
+
             Button("지금 새로고침") {
                 Task { await monitor.refreshAll() }
             }
@@ -80,6 +84,9 @@ struct MenuContentView: View {
         if let checked = rt.lastChecked {
             Text("마지막 확인 \(checked.formatted(date: .omitted, time: .standard))")
         }
+        if let est = rt.costEstimate {
+            Text(estimateLine(est))
+        }
         if let ip = rt.publicIP {
             Text("Public IP: \(ip)")
         }
@@ -103,6 +110,9 @@ struct MenuContentView: View {
             Text("\(target.instanceID)\(target.normalizedProfile.map { " · \($0)" } ?? "")")
             if let checked = rt.lastChecked {
                 Text("마지막 확인 \(checked.formatted(date: .omitted, time: .standard))")
+            }
+            if let est = rt.costEstimate {
+                Text(estimateLine(est))
             }
             if let ip = rt.publicIP {
                 Button("Public IP 복사 (\(ip))") {
@@ -147,6 +157,72 @@ struct MenuContentView: View {
             TerminalLauncher.openSSH(command: target.sshCommand(resolvedHost: resolvedHost))
         }
         .disabled(!monitor.canOpenSSH(for: target))
+    }
+
+    @ViewBuilder
+    private var costExplorerMenuSection: some View {
+        let profiles = monitor.configuredProfiles
+        if profiles.count == 1, let profile = profiles.first {
+            let report = monitor.costReportByProfile[profile]
+            Menu(costMenuTitle(profile: profile, report: report)) {
+                costReportSubmenuContent(profile: profile, report: report)
+            }
+        } else {
+            Menu("💰 AWS 실제 청구액 (Cost Explorer)") {
+                ForEach(profiles, id: \.self) { profile in
+                    let report = monitor.costReportByProfile[profile]
+                    Menu(costMenuTitle(profile: profile, report: report)) {
+                        costReportSubmenuContent(profile: profile, report: report)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func costReportSubmenuContent(profile: String, report: CostReport?) -> some View {
+        if let report {
+            Text("\(report.startDate) ~ \(report.endDate) (\(report.cached ? "캐시" : "최신"))")
+            Text("총 청구액: \(String(format: "$%.2f", report.totalUSD)) \(report.currency)")
+            if !report.breakdown.isEmpty {
+                Divider()
+                ForEach(report.breakdown.prefix(5), id: \.key) { item in
+                    Text("\(item.key): \(String(format: "$%.2f", item.amountUSD))")
+                }
+            }
+            Divider()
+        }
+
+        if let err = monitor.lastCostError {
+            Text("⚠️ \(String(err.prefix(80)))")
+            Divider()
+        }
+
+        Button(monitor.isLoadingCost ? "조회 중…" : "이번 달 청구액 조회 (6h 캐시)") {
+            Task { await monitor.fetchActualCost(profile: profile, period: .mtd, forceRefresh: false) }
+        }
+        .disabled(monitor.isLoadingCost || monitor.resolvedAWSCLI == nil)
+
+        if report != nil {
+            Button("캐시 무시하고 새로 조회 ($0.01)") {
+                Task { await monitor.fetchActualCost(profile: profile, period: .mtd, forceRefresh: true) }
+            }
+            .disabled(monitor.isLoadingCost || monitor.resolvedAWSCLI == nil)
+        }
+    }
+
+    private func costMenuTitle(profile: String, report: CostReport?) -> String {
+        if let report {
+            return String(format: "💰 %@ MTD: $%.2f", profile, report.totalUSD)
+        }
+        return "💰 실제 청구액 조회 (\(profile))"
+    }
+
+    private func estimateLine(_ est: CostEstimate) -> String {
+        if let uptime = est.formattedUptime, let session = est.formattedSessionCost {
+            return "가동 \(uptime) · \(session) (\(est.instanceType) · \(est.formattedHourlyRate))"
+        }
+        return "\(est.instanceType) · \(est.formattedHourlyRate) (24/7 ~$\(String(format: "%.1f", est.monthly24x7USD))/월)"
     }
 
     private func openSettingsWindow() {

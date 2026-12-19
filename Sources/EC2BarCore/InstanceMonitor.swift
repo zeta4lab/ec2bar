@@ -9,10 +9,15 @@ public final class InstanceMonitor {
     public private(set) var resolvedAWSCLI: String?
     public private(set) var lastSettingsError: String?
     public private(set) var isRefreshing = false
+    public private(set) var costReportByProfile: [String: CostReport] = [:]
+    public private(set) var isLoadingCost = false
+    public private(set) var lastCostError: String?
 
     private let store: ConfigStore
     private let ec2Service: any EC2Service
     private let reachability: any ReachabilityChecking
+    private let pricing: any PricingProviding
+    private let costExplorer: any CostExploring
     private let cliResolver: @Sendable (String) -> String?
     private var loopTask: Task<Void, Never>?
     private var generationByID: [UUID: UInt64] = [:]
@@ -23,12 +28,16 @@ public final class InstanceMonitor {
         store: ConfigStore = ConfigStore(),
         ec2Service: any EC2Service = AWSClient(),
         reachability: any ReachabilityChecking = TCPReachability(),
+        pricing: any PricingProviding = PricingService(),
+        costExplorer: any CostExploring = CostExplorerService(),
         cliResolver: @escaping @Sendable (String) -> String? = { AWSCLIResolver.resolve(preferredPath: $0) },
         autoStart: Bool = true
     ) {
         self.store = store
         self.ec2Service = ec2Service
         self.reachability = reachability
+        self.pricing = pricing
+        self.costExplorer = costExplorer
         self.cliResolver = cliResolver
 
         do {
@@ -233,6 +242,7 @@ public final class InstanceMonitor {
         }
 
         var sshChecks: [(EC2Target, String)] = []
+        var priceLookups: [(EC2Target, InstanceSnapshot, String, String)] = []
         let now = Date()
 
         for groupResult in groupResults {
@@ -243,6 +253,9 @@ public final class InstanceMonitor {
                 if let snaps = groupResult.snapshots {
                     if let snap = snaps[target.instanceID] {
                         rt.state = snap.state
+                        rt.instanceType = snap.instanceType
+                        rt.availabilityZone = snap.availabilityZone
+                        rt.launchTime = snap.launchTime
                         rt.publicIP = snap.publicIP
                         rt.privateIP = snap.privateIP
                         rt.lastError = nil
@@ -253,6 +266,10 @@ public final class InstanceMonitor {
                             sshChecks.append((target, host))
                         } else {
                             rt.reachable = false
+                        }
+                        if let type = snap.instanceType,
+                           let region = snap.derivedRegion ?? target.normalizedRegion {
+                            priceLookups.append((target, snap, type, region))
                         }
                     } else {
                         rt.state = .unknown
@@ -268,6 +285,35 @@ public final class InstanceMonitor {
                     rt.lastChecked = now
                     runtimeByID[target.id] = rt
                 }
+            }
+        }
+
+        if !priceLookups.isEmpty {
+            let pricingProvider = pricing
+            let estimates: [(UUID, CostEstimate?)] = await withTaskGroup(of: (UUID, CostEstimate?).self) { group in
+                for (target, snap, instanceType, region) in priceLookups {
+                    let profile = target.normalizedProfile
+                    let targetID = target.id
+                    group.addTask {
+                        let quote = await pricingProvider.hourlyPrice(
+                            instanceType: instanceType,
+                            region: region,
+                            profile: profile,
+                            cliPath: cliPath,
+                            allowNetworkLookup: true
+                        )
+                        let est = quote.map { CostEstimate.make(snapshot: snap, quote: $0, now: now) }
+                        return (targetID, est)
+                    }
+                }
+                var out: [(UUID, CostEstimate?)] = []
+                for await pair in group { out.append(pair) }
+                return out
+            }
+            for (id, est) in estimates {
+                guard generationByID[id] == gen, var rt = runtimeByID[id] else { continue }
+                rt.costEstimate = est
+                runtimeByID[id] = rt
             }
         }
 
@@ -353,6 +399,52 @@ public final class InstanceMonitor {
 
         await refresh(targetIDs: [target.id])
         startLoop(immediate: false)
+    }
+
+    // MARK: - On-Demand Cost Explorer (Never polled automatically)
+
+    public var configuredProfiles: [String] {
+        var seen = Set<String>()
+        var ordered: [String] = []
+        for target in enabledTargets {
+            let p = target.normalizedProfile ?? "default"
+            if seen.insert(p).inserted {
+                ordered.append(p)
+            }
+        }
+        return ordered.isEmpty ? ["default"] : ordered
+    }
+
+    public func fetchActualCost(
+        profile: String?,
+        period: CostPeriod = .mtd,
+        forceRefresh: Bool = false
+    ) async {
+        resolvedAWSCLI = cliResolver(settings.awsCLIPath)
+        guard let cliPath = resolvedAWSCLI else {
+            lastCostError = AWSError.cliNotFound(settings.awsCLIPath).localizedDescription
+            return
+        }
+
+        isLoadingCost = true
+        lastCostError = nil
+        defer { isLoadingCost = false }
+
+        let lookupProfile = (profile == nil || profile == "default" || profile?.isEmpty == true) ? nil : profile
+        let key = lookupProfile ?? "default"
+
+        do {
+            let report = try await costExplorer.fetchCost(
+                profile: lookupProfile,
+                period: period,
+                groupBy: .service,
+                cliPath: cliPath,
+                forceRefresh: forceRefresh
+            )
+            costReportByProfile[key] = report
+        } catch {
+            lastCostError = error.localizedDescription
+        }
     }
 
     // MARK: - AWS Discovery
