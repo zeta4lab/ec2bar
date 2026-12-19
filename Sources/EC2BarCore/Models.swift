@@ -98,6 +98,18 @@ public struct EC2Target: Identifiable, Sendable, Codable, Equatable, Hashable {
         return trimmed
     }
 
+    public func sshArguments(resolvedHost: String) -> [String] {
+        var args: [String] = []
+        if sshPort != 22 {
+            args.append("-p")
+            args.append(String(sshPort))
+        }
+        let user = sshUser.trimmingCharacters(in: .whitespacesAndNewlines)
+        let destination = user.isEmpty ? resolvedHost : "\(user)@\(resolvedHost)"
+        args.append(destination)
+        return args
+    }
+
     public func sshCommand(resolvedHost: String) -> String {
         var parts = ["ssh"]
         if sshPort != 22 {
@@ -215,7 +227,7 @@ public struct TargetRuntimeState: Sendable, Equatable {
     }
 }
 
-public struct InstanceSnapshot: Sendable, Equatable {
+public struct InstanceSnapshot: Sendable, Codable, Equatable {
     public let instanceID: String
     public let name: String?
     public let state: InstanceState
@@ -243,7 +255,7 @@ public struct InstanceSnapshot: Sendable, Equatable {
     }
 }
 
-public struct AWSProfileInfo: Identifiable, Sendable, Equatable, Hashable {
+public struct AWSProfileInfo: Identifiable, Sendable, Codable, Equatable, Hashable {
     public var id: String { name }
     public let name: String
     public let region: String?

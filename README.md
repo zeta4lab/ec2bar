@@ -5,13 +5,16 @@
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Built by Zeta4Lab](https://img.shields.io/badge/Built_by-Zeta4Lab-111827)](https://zeta4.net)
 
-A lightweight, zero-dependency macOS menu bar utility to monitor, start/stop, and SSH into AWS EC2 instances — crafted by **[Kangyou Choi](https://github.com/zeta4lab)** at **[Zeta4Lab](https://zeta4.net)**.
+A lightweight, zero-dependency macOS menu bar app **and AI-agent-friendly CLI** to monitor, start/stop, wait for SSH readiness, and run remote commands on AWS EC2 instances — crafted by **[Kangyou Choi](https://github.com/zeta4lab)** at **[Zeta4Lab](https://zeta4.net)**.
 
 ---
 
 ## Why ec2bar?
 
-Spinning up an EC2 dev box or GPU server shouldn't require opening the AWS Console, waiting to guess when `sshd` is actually ready, and copying a newly assigned Public IP every time. `ec2bar` sits quietly in your macOS menu bar (`LSUIElement`, no Dock icon) and gives you one-click control over all your EC2 instances.
+Spinning up an EC2 dev box or GPU server shouldn't require opening the AWS Console, guessing when `sshd` is actually ready, or writing brittle polling scripts for AI agents.
+
+- **For humans**: `ec2bar.app` sits quietly in your macOS menu bar (`LSUIElement`, no Dock icon) with one-click start/stop and Terminal SSH.
+- **For AI agents & scripts**: `ec2bar` CLI shares the exact same `config.json`, emits versioned `--json` envelopes (including structured errors), uses deterministic exit codes, supports idempotent `start --wait` / `stop --yes --wait`, and executes remote commands in one call via `exec --ensure-running`.
 
 | Indicator | Meaning |
 | :---: | :--- |
@@ -25,7 +28,9 @@ Spinning up an EC2 dev box or GPU server shouldn't require opening the AWS Conso
 ## Features
 
 - **Multi-instance menu bar control**: Monitor a single instance with a minimal flat menu, or manage multiple instances with per-instance submenus and live running counts (`🟢 2/3`).
+- **AI-agent-native CLI**: Structured `--json` output (or `EC2BAR_OUTPUT=json`), self-describing `ec2bar describe --json`, deterministic exit codes (`0`–`5`), `--dry-run`, and `--yes` safety guard for `stop`.
 - **Two-stage readiness check**: Combines EC2 API state with an optional TCP SSH port probe (`Network.NWConnection`) so you know when the OS, VPN/Tailscale, and `sshd` are actually ready.
+- **One-shot remote execution**: `ec2bar exec <target> --ensure-running -- <cmd...>` boots the instance if stopped, waits for SSH readiness, runs the command with `BatchMode=yes`, and returns `stdout`/`stderr`/`remoteExitCode`.
 - **AWS profile & instance auto-discovery**: Parses `~/.aws/config` and `~/.aws/credentials` automatically and imports EC2 instances via `aws ec2 describe-instances`.
 - **Flexible SSH host resolution**: Connect via manual host / `~/.ssh/config` alias (great for Tailscale MagicDNS), EC2 Public IP (auto-updated on restart), or Private IP.
 - **Batched adaptive polling**: Groups instances sharing the same `(profile, region)` into a single `describe-instances` call and adjusts poll frequency (5s transitioning → 10s waiting for SSH → 30s error → 60s steady).
@@ -39,7 +44,7 @@ Spinning up an EC2 dev box or GPU server shouldn't require opening the AWS Conso
 - Swift 6.0+ toolchain (Xcode or Command Line Tools) to build from source
 - [AWS CLI v2](https://aws.amazon.com/cli/) configured with at least one profile (`~/.aws/config` / `~/.aws/credentials`)
 
-`ec2bar` automatically searches for `aws` in `/opt/homebrew/bin/aws`, `/usr/local/bin/aws`, `~/.local/bin/aws`, `/usr/bin/aws`, and `PATH`. You can also set a custom binary path in **Settings… (`⌘,`)**.
+`ec2bar` automatically searches for `aws` in `/opt/homebrew/bin/aws`, `/usr/local/bin/aws`, `~/.local/bin/aws`, `/usr/bin/aws`, and `PATH`. You can also set a custom binary path in **Settings… (`⌘,`)** or pass `--aws-cli <path>`.
 
 ---
 
@@ -53,16 +58,16 @@ chmod +x build.sh
 open /Applications/ec2bar.app
 ```
 
-Build the `.app` bundle without installing (outputs `build/ec2bar.app`):
+`./build.sh --install` installs:
+- `/Applications/ec2bar.app` (macOS menu bar app + bundled `ec2bar-cli`)
+- `~/.local/bin/ec2bar` (symlink to the bundled CLI; override with `CLI_INSTALL_DIR=/usr/local/bin`)
+
+Other build options:
 
 ```zsh
-./build.sh
-```
-
-Run unit tests:
-
-```zsh
-swift test
+./build.sh                  # Build build/ec2bar.app without installing
+./build.sh --cli-only       # Build only build/ec2bar CLI
+swift test                  # Run unit tests
 ```
 
 ### Code Signing Note
@@ -75,18 +80,78 @@ SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" ./build.sh --instal
 
 ---
 
+## CLI & AI Agent Usage
+
+```zsh
+# Self-discover commands, flags, and exit codes in JSON
+ec2bar describe --json
+
+# Verify aws CLI, config file, and AWS profiles
+ec2bar doctor --json
+
+# Check live EC2 state + SSH reachability across all targets
+ec2bar status --json
+
+# Idempotently start an instance and wait until SSH port is reachable
+ec2bar start z4aws --wait --timeout 180 --json
+
+# Boot if stopped, wait for SSH, and execute a remote command in one shot
+ec2bar exec z4aws --ensure-running --json -- uname -a
+
+# Print resolved SSH command & structured host/port/args
+ec2bar ssh-cmd z4aws --json
+
+# Stop an instance safely (--yes is required to prevent accidental shutdowns)
+ec2bar stop z4aws --yes --wait --json
+
+# Manage targets from CLI (automatically picked up by the running menu bar app)
+ec2bar config import --profile dev --all --json
+ec2bar config add --name gpu --id i-0123456789abcdef0 --host-mode publicIP --user ubuntu --json
+ec2bar config remove gpu --json
+```
+
+### JSON Envelope & Exit Codes
+
+Pass `--json` (or set `EC2BAR_OUTPUT=json`) on any command to receive a versioned JSON envelope on stdout:
+
+```json
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "start",
+  "data": {
+    "target": "z4aws",
+    "instanceID": "i-0fa5ea16212e7a179",
+    "state": "running",
+    "reachable": true,
+    "alreadyInDesiredState": false,
+    "sshHost": "z4aws",
+    "sshCommand": "ssh z4aws",
+    "elapsedSeconds": 24.3
+  }
+}
+```
+
+| Exit Code | Meaning |
+| :---: | :--- |
+| `0` | Success (for `exec`, remote command exited `0`) |
+| `1` | Runtime / AWS / SSH error or non-zero remote exit |
+| `2` | Invalid arguments or missing `--yes` on `stop` |
+| `3` | Target not found or ambiguous |
+| `4` | Timeout waiting for state / SSH readiness |
+| `5` | Missing prerequisite (`aws` CLI or `ssh`) |
+
+---
+
 ## Configuration
 
-Settings are stored as human-readable JSON at:
+Settings are shared between the GUI and CLI as human-readable JSON at:
 
 ```
 ~/Library/Application Support/ec2bar/config.json
 ```
 
-Open **Settings… (`⌘,`)** from the menu bar to:
-- Import EC2 instances directly from any `~/.aws` profile
-- Add or edit instances manually (Instance ID, profile, region, SSH host mode, user, port)
-- Configure the `aws` CLI path and Launch at Login (`SMAppService`)
+Override the config path in the CLI with `--config <path>` or `EC2BAR_CONFIG=<path>`.
 
 ---
 
@@ -94,10 +159,12 @@ Open **Settings… (`⌘,`)** from the menu bar to:
 
 ```
 ec2bar
-├── Sources/EC2BarCore   # Pure Swift core library (models, JSON store, AWS CLI & profile discovery,
-│                        # process-safe CLI runner, TCP reachability, batched adaptive monitor)
-├── Sources/EC2Bar       # SwiftUI / AppKit macOS menu bar UI & Settings window
-└── Tests/EC2BarTests    # Unit tests (config persistence, INI parsing, JSON decoding, monitor logic)
+├── Sources/EC2BarCore     # Shared core library (models, JSON store, AWS CLI & profile discovery,
+│                          # process-safe CLI runner, TCP reachability, waiter, SSH executor, monitor)
+├── Sources/EC2BarCLICore  # Testable CLI parser, subcommands, JSON envelopes, and exit codes
+├── Sources/ec2bar-cli     # Lightweight CLI executable (installed as `ec2bar`)
+├── Sources/EC2Bar         # SwiftUI / AppKit macOS menu bar UI & Settings window
+└── Tests/EC2BarTests      # Unit tests for EC2BarCore and EC2BarCLICore
 ```
 
 ---

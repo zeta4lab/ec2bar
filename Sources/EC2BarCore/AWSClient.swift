@@ -190,20 +190,38 @@ public struct AWSClient: EC2Service, Sendable {
         }
         fullArgs.append(contentsOf: ["--output", "json", "--no-cli-pager"])
 
-        return try await ProcessRunner.run(
+        let output = try await ProcessRunner.runCapturingOutput(
             executablePath: cliPath,
             arguments: fullArgs,
             timeout: timeout
         )
+        if output.exitCode == 0 {
+            return output.stdout
+        }
+        let errText = String(decoding: output.stderr, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        throw AWSError.commandFailed(exitCode: output.exitCode, message: errText)
     }
 }
 
-enum ProcessRunner {
-    static func run(
+public struct ProcessOutput: Sendable, Equatable {
+    public let exitCode: Int32
+    public let stdout: Data
+    public let stderr: Data
+
+    public init(exitCode: Int32, stdout: Data, stderr: Data) {
+        self.exitCode = exitCode
+        self.stdout = stdout
+        self.stderr = stderr
+    }
+}
+
+public enum ProcessRunner {
+    public static func runCapturingOutput(
         executablePath: String,
         arguments: [String],
         timeout: TimeInterval
-    ) async throws -> Data {
+    ) async throws -> ProcessOutput {
         let holder = ProcessBox()
 
         return try await withTaskCancellationHandler {
@@ -224,7 +242,7 @@ enum ProcessRunner {
                 let errDataBox = DataBox()
                 let readGroup = DispatchGroup()
 
-                let finish: @Sendable (Result<Data, Error>) -> Void = { result in
+                let finish: @Sendable (Result<ProcessOutput, Error>) -> Void = { result in
                     guard state.claim() else { return }
                     holder.cancelTimeout()
                     cont.resume(with: result)
@@ -244,13 +262,11 @@ enum ProcessRunner {
                             finish(.failure(CancellationError()))
                             return
                         }
-                        if proc.terminationStatus == 0 {
-                            finish(.success(outDataBox.get()))
-                        } else {
-                            let errText = String(decoding: errDataBox.get(), as: UTF8.self)
-                                .trimmingCharacters(in: .whitespacesAndNewlines)
-                            finish(.failure(AWSError.commandFailed(exitCode: proc.terminationStatus, message: errText)))
-                        }
+                        finish(.success(ProcessOutput(
+                            exitCode: proc.terminationStatus,
+                            stdout: outDataBox.get(),
+                            stderr: errDataBox.get()
+                        )))
                     }
                 }
 

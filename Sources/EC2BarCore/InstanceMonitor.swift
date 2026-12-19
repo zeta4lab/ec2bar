@@ -17,6 +17,7 @@ public final class InstanceMonitor {
     private var loopTask: Task<Void, Never>?
     private var generationByID: [UUID: UInt64] = [:]
     private var nextGeneration: UInt64 = 0
+    private var lastConfigModified: Date?
 
     public init(
         store: ConfigStore = ConfigStore(),
@@ -32,9 +33,11 @@ public final class InstanceMonitor {
 
         do {
             self.settings = try store.load()
+            self.lastConfigModified = Self.modificationDate(of: store.fileURL)
             self.lastSettingsError = nil
         } catch {
             self.settings = AppSettings()
+            self.lastConfigModified = nil
             self.lastSettingsError = error.localizedDescription
         }
 
@@ -425,12 +428,39 @@ public final class InstanceMonitor {
         resolvedAWSCLI = cliResolver(settings.awsCLIPath)
     }
 
+    @discardableResult
+    public func reloadSettingsIfChanged() -> Bool {
+        let currentMtime = Self.modificationDate(of: store.fileURL)
+        guard currentMtime != lastConfigModified else { return false }
+        do {
+            let loaded = try store.load()
+            lastConfigModified = currentMtime
+            lastSettingsError = nil
+            guard loaded != settings else { return false }
+            let validIDs = Set(loaded.targets.map(\.id))
+            runtimeByID = runtimeByID.filter { validIDs.contains($0.key) }
+            generationByID = generationByID.filter { validIDs.contains($0.key) }
+            settings = loaded
+            resolvedAWSCLI = cliResolver(settings.awsCLIPath)
+            startLoop(immediate: !enabledTargets.isEmpty)
+            return true
+        } catch {
+            lastSettingsError = error.localizedDescription
+            return false
+        }
+    }
+
     private func persistSettings() {
         do {
             try store.save(settings)
+            lastConfigModified = Self.modificationDate(of: store.fileURL)
             lastSettingsError = nil
         } catch {
             lastSettingsError = error.localizedDescription
         }
+    }
+
+    private static func modificationDate(of url: URL) -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate]) as? Date
     }
 }

@@ -65,6 +65,7 @@ struct MenuContentView: View {
         }
         .onAppear {
             launchAtLogin = SMAppService.mainApp.status == .enabled
+            monitor.reloadSettingsIfChanged()
             monitor.refreshCLIResolution()
         }
     }
