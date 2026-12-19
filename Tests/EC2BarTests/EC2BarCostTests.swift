@@ -67,6 +67,10 @@ final class EC2BarCostTests: XCTestCase {
         let fallback = PricingService.fallbackHourlyRateUSD(instanceType: "t4g.medium", region: "ap-northeast-2")
         XCTAssertNotNil(fallback)
         XCTAssertGreaterThan(fallback ?? 0, 0.03)
+
+        let c8gFallback = PricingService.fallbackHourlyRateUSD(instanceType: "c8g.4xlarge", region: "ap-northeast-2")
+        XCTAssertNotNil(c8gFallback)
+        XCTAssertGreaterThan(c8gFallback ?? 0, 0.65)
     }
 
     func testCostPeriodDateRanges() {

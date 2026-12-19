@@ -276,44 +276,74 @@ public actor PricingService: PricingProviding {
         return nil
     }
 
-    /// Reference Linux On-Demand USD/hr fallback rates (us-east-1 baseline with light regional multiplier).
+    /// Reference Linux On-Demand USD/hr fallback rates (us-east-1 baseline scaled by size and region).
     public static func fallbackHourlyRateUSD(instanceType: String, region: String) -> Double? {
-        guard let base = baseUSEast1Rates[instanceType] else { return nil }
-        let multiplier = regionMultipliers[region] ?? 1.15
-        return (base * multiplier * 10000).rounded() / 10000
+        let baseRate: Double
+        if let exact = exactUSEast1Rates[instanceType] {
+            baseRate = exact
+        } else {
+            let parts = instanceType.split(separator: ".", maxSplits: 1).map(String.init)
+            guard parts.count == 2,
+                  let mediumRate = familyMediumUSEast1Rates[parts[0]],
+                  let factor = sizeMultipliers[parts[1]] else {
+                return nil
+            }
+            baseRate = mediumRate * factor
+        }
+        let multiplier = regionMultipliers[region] ?? 1.14
+        return (baseRate * multiplier * 10000).rounded() / 10000
     }
 
-    private static let baseUSEast1Rates: [String: Double] = [
-        // t4g (Graviton2)
-        "t4g.nano": 0.0042, "t4g.micro": 0.0084, "t4g.small": 0.0168,
-        "t4g.medium": 0.0336, "t4g.large": 0.0672, "t4g.xlarge": 0.1344, "t4g.2xlarge": 0.2688,
-        // t3
-        "t3.nano": 0.0052, "t3.micro": 0.0104, "t3.small": 0.0208,
-        "t3.medium": 0.0416, "t3.large": 0.0832, "t3.xlarge": 0.1664, "t3.2xlarge": 0.3328,
-        // t3a
-        "t3a.nano": 0.0047, "t3a.micro": 0.0094, "t3a.small": 0.0188,
-        "t3a.medium": 0.0376, "t3a.large": 0.0752, "t3a.xlarge": 0.1504, "t3a.2xlarge": 0.3008,
-        // m6g / m7g / m6i
-        "m6g.medium": 0.0385, "m6g.large": 0.0770, "m6g.xlarge": 0.1540, "m6g.2xlarge": 0.3080,
-        "m7g.medium": 0.0408, "m7g.large": 0.0816, "m7g.xlarge": 0.1632, "m7g.2xlarge": 0.3264,
-        "m6i.large": 0.0960, "m6i.xlarge": 0.1920, "m6i.2xlarge": 0.3840, "m6i.4xlarge": 0.7680,
-        // c6g / c7g / c6i
-        "c6g.medium": 0.0340, "c6g.large": 0.0680, "c6g.xlarge": 0.1360, "c6g.2xlarge": 0.2720,
-        "c7g.medium": 0.0361, "c7g.large": 0.0725, "c7g.xlarge": 0.1450, "c7g.2xlarge": 0.2900,
-        "c6i.large": 0.0850, "c6i.xlarge": 0.1700, "c6i.2xlarge": 0.3400,
-        // r6g / r7g
-        "r6g.medium": 0.0504, "r6g.large": 0.1008, "r6g.xlarge": 0.2016, "r6g.2xlarge": 0.4032,
-        "r7g.medium": 0.0536, "r7g.large": 0.1071, "r7g.xlarge": 0.2142, "r7g.2xlarge": 0.4284,
-        // GPU (g4dn / g5)
-        "g4dn.xlarge": 0.5260, "g4dn.2xlarge": 0.7520, "g4dn.4xlarge": 1.2040,
-        "g5.xlarge": 1.0060, "g5.2xlarge": 1.2120, "g5.4xlarge": 1.6240,
+    /// Per-family us-east-1 Linux On-Demand USD/hr normalized to `.medium` (1 vCPU equivalent).
+    private static let familyMediumUSEast1Rates: [String: Double] = [
+        // Burstable
+        "t4g": 0.0336, "t3": 0.0416, "t3a": 0.0376, "t2": 0.0464,
+        // General purpose (Graviton & x86)
+        "m6g": 0.0385, "m7g": 0.0408, "m8g": 0.0449,
+        "m6i": 0.0480, "m6a": 0.0432, "m7i": 0.0504, "m7a": 0.0580,
+        // Compute optimized (Graviton & x86)
+        "c6g": 0.0340, "c7g": 0.0361, "c8g": 0.0398,
+        "c6i": 0.0425, "c6a": 0.0383, "c7i": 0.0446, "c7a": 0.0513,
+        // Memory optimized (Graviton & x86)
+        "r6g": 0.0504, "r7g": 0.0536, "r8g": 0.0589,
+        "r6i": 0.0630, "r6a": 0.0567, "r7i": 0.0662, "r7a": 0.0757,
+        // Storage optimized
+        "i4i": 0.0858, "i4g": 0.0772,
+    ]
+
+    private static let sizeMultipliers: [String: Double] = [
+        "nano": 0.125,
+        "micro": 0.25,
+        "small": 0.5,
+        "medium": 1,
+        "large": 2,
+        "xlarge": 4,
+        "2xlarge": 8,
+        "3xlarge": 12,
+        "4xlarge": 16,
+        "6xlarge": 24,
+        "8xlarge": 32,
+        "9xlarge": 36,
+        "12xlarge": 48,
+        "16xlarge": 64,
+        "18xlarge": 72,
+        "24xlarge": 96,
+        "32xlarge": 128,
+        "48xlarge": 192,
+    ]
+
+    /// Non-linear GPU families where exact per-size pricing is clearer.
+    private static let exactUSEast1Rates: [String: Double] = [
+        "g4dn.xlarge": 0.5260, "g4dn.2xlarge": 0.7520, "g4dn.4xlarge": 1.2040, "g4dn.8xlarge": 2.1760,
+        "g5.xlarge": 1.0060, "g5.2xlarge": 1.2120, "g5.4xlarge": 1.6240, "g5.8xlarge": 2.4480,
+        "g6.xlarge": 0.8048, "g6.2xlarge": 0.9776, "g6.4xlarge": 1.3232, "g6.8xlarge": 2.0144,
     ]
 
     private static let regionMultipliers: [String: Double] = [
         "us-east-1": 1.00, "us-east-2": 1.00, "us-west-2": 1.00,
         "us-west-1": 1.12,
         "eu-west-1": 1.08, "eu-central-1": 1.15, "eu-north-1": 1.02,
-        "ap-northeast-2": 1.14, "ap-northeast-1": 1.22, "ap-southeast-1": 1.18, "ap-south-1": 1.06,
+        "ap-northeast-2": 1.13, "ap-northeast-1": 1.22, "ap-southeast-1": 1.18, "ap-south-1": 1.06,
     ]
 
     private static func loadCache(from url: URL) -> [String: HourlyPriceQuote] {
